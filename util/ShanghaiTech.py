@@ -32,8 +32,7 @@ class ShanghaiTech(Dataset):
         assert split in ['train', 'test']
         assert part in ['A', 'B']
 
-        #!HARDCODED Dec 25: 
-        self.data_dir = "data/ShanghaiTech/part_{}/{}_data".format(part, split)
+        self.data_dir = os.path.join(data_dir or "data/ShanghaiTech", f"part_{part}", f"{split}_data")
 
         self.resize_val = resize_val
         self.im_dir = os.path.join(self.data_dir,'images')
@@ -44,7 +43,7 @@ class ShanghaiTech(Dataset):
 
         # with open(self.split_file,"r") as s:
         #     img_names = s.readlines()
-        self.img_paths = gb.glob(os.path.join(self.im_dir, "*.jpg"))
+        self.img_paths = sorted(gb.glob(os.path.join(self.im_dir, "*.jpg")))
         self.img_names = [p.split("/")[-1].split(".")[0] for p in self.img_paths]
         self.gt_cnt = {}
         for im_name in self.img_names:

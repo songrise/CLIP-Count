@@ -20,7 +20,7 @@ import argparse
 
 import torch
 import torch.distributed as dist
-from torch._six import inf
+from math import inf
 import numpy as np
 import random
 
@@ -416,7 +416,8 @@ def sliding_window(image, window_size = (384, 384), stride = 128):
             image = image.squeeze(0)
         image = image.permute(1, 2, 0)
         image = image.detach().cpu().numpy()
-    image = np.pad(image, ((0, 0), (0, stride - image.shape[1] % stride), (0, 0)), 'constant')
+    pad = max(window_size[1] - image.shape[1], stride - image.shape[1] % stride)
+    image = np.pad(image, ((0, 0), (0, pad), (0, 0)), 'constant')
     h, w, _ = image.shape
     assert h == 384, "FSC-147 assume image height is 384."
     patches = []

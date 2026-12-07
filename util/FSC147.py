@@ -31,7 +31,14 @@ class FSC147(Dataset):
                  split:str, 
                  subset_scale:float=1.0, 
                  resize_val:bool=True, 
-                 additional_prompt:bool=True):
+                 additional_prompt:bool=True,
+                 data_dir='data/FSC/',
+                 shuffle:bool=True,
+                 precomputed_density:bool=True,
+                 density_sigma:float=1.0,
+                 mosaic_probability:float=0.3,
+                 mosaic_photometric:bool=False,
+                 mosaic_min_crop:int=150):
         """
         Parameters
         ----------
@@ -41,16 +48,22 @@ class FSC147(Dataset):
         """
         assert split in ['train', 'val', 'test' , 'val_coco', 'test_coco']
 
-        #!HARDCODED Dec 25: 
-        self.data_dir = "data/FSC/"
+        self.data_dir = data_dir
+        self.precomputed_density = precomputed_density
         self.dataset_type = 'FSC_147'
 
         self.resize_val = resize_val
         self.im_dir = os.path.join(self.data_dir,'images_384_VarV2')
         self.gt_dir = os.path.join(self.data_dir, 'gt_density_map_adaptive_384_VarV2')
-        self.anno_file = os.path.join(self.data_dir,self.dataset_type , f'annotation_{self.dataset_type}_384.json')
+        self.anno_file = os.path.join(self.data_dir, self.dataset_type, "annotation_FSC147_384.json")
+        if not os.path.exists(self.anno_file):
+            self.anno_file = os.path.join(
+                self.data_dir, self.dataset_type, "annotation_FSC_147_384.json",
+            )
         self.data_split_file = os.path.join(self.data_dir,self.dataset_type ,f'Train_Test_Val_{self.dataset_type}.json')
-        self.class_file = os.path.join(self.data_dir, self.dataset_type ,f'ImageClasses_{self.dataset_type}.txt')
+        self.class_file = os.path.join(self.data_dir, self.dataset_type, "ImageClasses_FSC147.txt")
+        if not os.path.exists(self.class_file):
+            self.class_file = os.path.join(self.data_dir, self.dataset_type, "ImageClasses_FSC_147.txt")
         self.split = split
         with open(self.data_split_file) as f:
             data_split = json.load(f)
@@ -74,8 +87,15 @@ class FSC147(Dataset):
         self.transform = None
         if self.split == 'train' or (self.split == 'val' and self.resize_val):
             use_aug = self.split == 'train'
-            self.transform = transforms.Compose([ResizeTrainImage(MAX_HW, self, aug=use_aug)])
-        random.shuffle(self.idx_running_set)
+            self.transform = transforms.Compose([
+                ResizeTrainImage(
+                    MAX_HW, self, aug=use_aug, density_sigma=density_sigma,
+                    mosaic_probability=mosaic_probability, mosaic_photometric=mosaic_photometric,
+                    mosaic_min_crop=mosaic_min_crop,
+                ),
+            ])
+        if shuffle:
+            random.shuffle(self.idx_running_set)
 
         self.additional_prompt = None
         self.use_additional_prompt = additional_prompt
@@ -109,7 +129,11 @@ class FSC147(Dataset):
             image = Image.open('{}/{}'.format(self.im_dir, im_id))
             image.load()
             density_path = self.gt_dir + '/' + im_id.split(".jpg")[0] + ".npy"
-            density = np.load(density_path).astype('float32')   
+            if self.precomputed_density:
+                density = np.load(density_path).astype('float32')
+            else:
+                # ResizeTrainImage reconstructs every target from the transformed dots.
+                density = np.zeros((image.height, image.width), dtype=np.float32)
             m_flag = 0
 
             sample = {'image':image,'lines_boxes':rects,'gt_density':density, 'dots':dots, 'id':im_id, 'm_flag': m_flag}
@@ -218,11 +242,17 @@ class ResizeTrainImage(object):
     Augmentation including Gaussian noise, Color jitter, Gaussian blur, Random affine, Random horizontal flip and Mosaic (or Random Crop if no Mosaic) is used.
     """
 
-    def __init__(self, MAX_HW=384, dataset:FSC147=None, aug = True):
+    def __init__(self, MAX_HW=384, dataset:FSC147=None, aug=True, density_sigma=1.0,
+                 mosaic_probability=0.3, mosaic_photometric=False, mosaic_min_crop=150):
         self.max_hw = MAX_HW
         self.dataset = dataset
         self.use_out_mosaic = False
         self.use_augmentation = aug
+        self.density_sigma = density_sigma
+        self.mosaic_probability = mosaic_probability
+        self.mosaic_photometric = mosaic_photometric
+        self.mosaic_min_crop = mosaic_min_crop
+
     def __call__(self, sample):
         image, lines_boxes, density, dots, im_id, m_flag = sample['image'], sample['lines_boxes'],sample['gt_density'], sample['dots'], sample['id'], sample['m_flag']
         
@@ -236,13 +266,8 @@ class ResizeTrainImage(object):
         
         # Augmentation probability
         aug_p = random.random()
-        aug_flag = 0
-        mosaic_flag = 0
-        if self.use_augmentation and aug_p < 0.5: # 0.4
-            aug_flag = 1
-            if aug_p < 0.3: # 0.25
-                aug_flag = 0
-                mosaic_flag = 1
+        mosaic_flag = self.use_augmentation and aug_p < self.mosaic_probability
+        aug_flag = self.use_augmentation and self.mosaic_probability <= aug_p < self.mosaic_probability + 0.2
 
         # Gaussian noise
         resized_image = TTensor(resized_image)
@@ -320,18 +345,18 @@ class ResizeTrainImage(object):
             resize_l = 192 + 2 * blending_l
             if dots.shape[0] >= 70 or not self.use_out_mosaic: #! Dec 29: ??
                 for i in range(4):
-                    length =  random.randint(150, 384)
+                    length = random.randint(self.mosaic_min_crop, 384)
                     start_W = random.randint(0, new_W-length)
                     start_H = random.randint(0, new_H-length)
                     reresized_image1 = TF.crop(resized_image, start_H, start_W, length, length)
                     reresized_image1 = transforms.Resize((resize_l, resize_l))(reresized_image1)
-                    reresized_image = Augmentation(reresized_image1)
+                    augmented_tile = Augmentation(reresized_image1)
                     reresized_density1 = np.zeros((resize_l,resize_l),dtype='float32')
                     for i in range(dots.shape[0]):
                         if min(new_H-1,int(dots[i][1])) >= start_H and min(new_H-1,int(dots[i][1])) < start_H + length and min(new_W-1,int(dots[i][0]*scale_factor)) >= start_W and min(new_W-1,int(dots[i][0]*scale_factor)) < start_W + length:
                             reresized_density1[min(resize_l-1,int((min(new_H-1,int(dots[i][1]))-start_H)*resize_l/length))][min(resize_l-1,int((min(new_W-1,int(dots[i][0]*scale_factor))-start_W)*resize_l/length))]=1
                     reresized_density1 = torch.from_numpy(reresized_density1)
-                    image_array.append(reresized_image1)
+                    image_array.append(augmented_tile if self.mosaic_photometric else reresized_image1)
                     map_array.append(reresized_density1)
             elif self.use_out_mosaic: #! Dec 29: else mosaic with other classes?
                 m_flag = 1
@@ -398,7 +423,9 @@ class ResizeTrainImage(object):
             reresized_image = torch.clamp(reresized_image, 0, 1)
         
         # Gaussian distribution density map
-        reresized_density = ndimage.gaussian_filter(reresized_density.numpy(), sigma=(1, 1), order=0)
+        reresized_density = ndimage.gaussian_filter(
+            reresized_density.numpy(), sigma=self.density_sigma, order=0,
+        )
 
         # Density map scale up
         reresized_density = reresized_density * 60

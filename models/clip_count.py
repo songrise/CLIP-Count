@@ -8,11 +8,14 @@ import torch.nn.functional as F
 from models.models_crossvit import CrossAttentionBlock, ConvCrossAttentionBlock
 
 from util.pos_embed import get_2d_sincos_pos_embed, positional_encoding_1d
-import clip
 from torchvision import transforms
+
+from models.siglip2 import FrozenSigLIP2
 import einops
 import functools
 import operator
+
+from util.constant import SCALE_FACTOR
 class CLIPCount(nn.Module):
     def __init__(self, fim_depth:int=4, 
                  fim_num_heads:int=8,
@@ -26,7 +29,12 @@ class CLIPCount(nn.Module):
                  backbone:str="b16",
                  use_fim:bool = True, 
                  use_mixed_fim:bool=False, 
-                 unfreeze_vit:bool=False):
+                 unfreeze_vit:bool=False,
+                 cache_dir=None,
+                 density_head="original",
+                 vision_feature_layer=None,
+                 fim_depths=(1, 1),
+                 siglip2_size="base-224"):
         """
         The CLIP-Count model   
         Param:
@@ -45,46 +53,28 @@ class CLIPCount(nn.Module):
         """
         super().__init__()
 
-        # --------------------------------------------------------------------------
-        # MAE encoder specifics
-        if backbone == "b16":
-            self.clip, clip_preprocess = clip.load("ViT-B/16")
-            self.n_patches = 14*14
-            self.clip_hidden_dim = 768
-            self.clip_out_dim = 512
-        elif backbone == "b32":
-            self.clip, clip_preprocess = clip.load("ViT-B/32")
-            self.n_patches = 7*7
-            self.clip_hidden_dim = 768
-            self.clip_out_dim = 512
-
-        elif backbone == "l14":
-            self.clip, clip_preprocess = clip.load("ViT-L/14")
-            self.n_patches = 16*16
-            self.clip_hidden_dim = 1024
-            self.clip_out_dim = 768
-
-
-
-        self.clip = self.clip.to('cuda')
-        if unfreeze_vit:
-            # deal with some strange behavior of CLIP and pytorch-lightning.
-            self.clip = self.clip.float() 
-        self.clip.requires_grad_(False)
-        self.preprocess = transforms.Compose([transforms.Resize((224,224)),
-                            transforms.Normalize(
-                                mean = (0.48145466, 0.4578275, 0.40821073),
-                                std= (0.26862954, 0.26130258, 0.27577711)
-                                ) 
-                            ])
-
-        self.use_vpt = use_vpt
-        self.use_coop = use_coop
-        self.vpt_width = vpt_width if use_vpt else 0
-        self.vpt_depth = vpt_depth if use_vpt else 0
-        self.coop_width = coop_width if use_coop else 0
-        self.img_encoder = CLIPViT(self.clip, self.clip_hidden_dim, use_vpt=self.use_vpt, vpt_width=self.vpt_width,vpt_depth = self.vpt_depth,unfreeze=unfreeze_vit)
-        self.text_encoder = CLIPTextTransformer(self.clip, use_coop=self.use_coop, n_ctx = self.coop_width)
+        self.siglip2 = None
+        self.clip_out_dim = 512
+        if backbone == "siglip2":
+            if unfreeze_vit:
+                raise ValueError("SigLIP 2 backbone parameters must remain frozen")
+            self.siglip2 = FrozenSigLIP2(
+                cache_dir,
+                vpt_width=vpt_width if use_vpt else 0,
+                vpt_depth=vpt_depth if use_vpt else 0,
+                coop_width=coop_width if use_coop else 0,
+                vision_feature_layer=vision_feature_layer,
+                size=siglip2_size,
+            )
+            self.n_patches = self.siglip2.patch_grid ** 2
+            self.clip_hidden_dim = self.siglip2.encoder.config.vision_config.hidden_size
+            text_dim = self.siglip2.encoder.config.text_config.hidden_size
+            self.text_feat_proj = nn.Linear(text_dim, self.clip_out_dim)
+        else:
+            self._init_clip(
+                backbone, use_vpt, vpt_width, vpt_depth, use_coop, coop_width,
+                unfreeze_vit, cache_dir,
+            )
 
         # --------------------------------------------------------------------------
         # Contrastive Learning related
@@ -108,11 +98,21 @@ class CLIPCount(nn.Module):
         # cannot use mixed_fim and fim at the same time
         assert (not use_fim) or (not use_mixed_fim), "You can not use hierachical transformer and plain transformer at the same time!"
         self.fim_blocks = None
+        self.fim_num_heads = fim_num_heads
+        self.fim_depths = tuple(fim_depths)
         if use_mixed_fim:
+            coarse, fine = self.fim_depths
+            if min(coarse, fine) < 1 or self.clip_out_dim % fim_num_heads:
+                raise ValueError("Each FIM stage needs a block and the heads must divide its width")
+            resolutions = (1.,) * coarse + (2.,) + (1.,) * (fine - 1)
             self.fim_blocks = nn.ModuleList([
-                ConvCrossAttentionBlock(self.clip_out_dim, fim_num_heads, mlp_ratio, qkv_bias=True, qk_scale=None, norm_layer=norm_layer, drop=0.1, drop_path=0.1, resolution= 1.),
-                ConvCrossAttentionBlock(self.clip_out_dim, fim_num_heads, mlp_ratio, qkv_bias=True, qk_scale=None, norm_layer=norm_layer, drop=0.1, drop_path=0.1, resolution= 2.),
-                ])
+                ConvCrossAttentionBlock(
+                    self.clip_out_dim, fim_num_heads, mlp_ratio, qkv_bias=True,
+                    norm_layer=norm_layer, drop=0.1, drop_path=0.1,
+                    resolution=resolution, use_sdpa=self.siglip2 is not None,
+                )
+                for resolution in resolutions
+            ])
 
         elif use_fim:
             self.fim_blocks = nn.ModuleList([
@@ -125,17 +125,58 @@ class CLIPCount(nn.Module):
 
         # --------------------------------------------------------------------------
         # CNN-based density decoder
-        self.density_decoder = DensityDecoder(self.clip_out_dim, 384, use_hiearachy = use_mixed_fim)
+        self.density_decoder = DensityDecoder(self.clip_out_dim, 384, use_hiearachy=use_mixed_fim)
+        if density_head != "original":
+            self.density_decoder.configure_variant(density_head)
         # --------------------------------------------------------------------------
     
+
+    def _init_clip(self, backbone, use_vpt, vpt_width, vpt_depth, use_coop,
+                   coop_width, unfreeze_vit, cache_dir):
+        import clip
+
+        name, grid, hidden_dim, output_dim = {
+            "b16": ("ViT-B/16", 14, 768, 512),
+            "b32": ("ViT-B/32", 7, 768, 512),
+            "l14": ("ViT-L/14", 16, 1024, 768),
+        }[backbone]
+        # Retain CLIP's CUDA loading behavior for legacy callers and allow CPU use.
+        self.clip, _ = clip.load(name, download_root=cache_dir)
+        self.n_patches = grid ** 2
+        self.clip_hidden_dim = hidden_dim
+        self.clip_out_dim = output_dim
+        if unfreeze_vit:
+            self.clip.float()
+        self.clip.requires_grad_(False)
+        self.preprocess = transforms.Compose([
+            transforms.Resize((224, 224), antialias=False),
+            transforms.Normalize(
+                (0.48145466, 0.4578275, 0.40821073),
+                (0.26862954, 0.26130258, 0.27577711),
+            ),
+        ])
+
+        self.use_vpt = use_vpt
+        self.use_coop = use_coop
+        self.vpt_width = vpt_width if use_vpt else 0
+        self.vpt_depth = vpt_depth if use_vpt else 0
+        self.coop_width = coop_width if use_coop else 0
+        self.img_encoder = CLIPViT(
+            self.clip, self.clip_hidden_dim, use_vpt=self.use_vpt,
+            vpt_width=self.vpt_width, vpt_depth=self.vpt_depth, unfreeze=unfreeze_vit,
+        )
+        self.text_encoder = CLIPTextTransformer(
+            self.clip, use_coop=self.use_coop, n_ctx=self.coop_width,
+        )
 
     def forward_visual_encoder(self, x, text_embedding):
         """
         input: x: images, [B, 3, 384, 384]
         text_embedding: [B, 1, 512]
         """
-        # embed patches
-        x = self.preprocess(x)
+        if self.siglip2 is not None:
+            return self.siglip2.encode_image(x)
+        x = self.preprocess(x).to(self.clip.dtype)
         _, cls_token, x = self.img_encoder(x, text_embedding)
         return cls_token, x
 
@@ -151,7 +192,9 @@ class CLIPCount(nn.Module):
         extra_out['text_embedding'] = text_embedding
         # add pos embed
 
-        patch_feat = img_feat_patches[:,1:,:]
+        # SigLIP's dense sequence consists entirely of spatial patch tokens.
+        patch_feat = img_feat_patches if self.siglip2 is not None else img_feat_patches[:, 1:]
+        patch_feat = patch_feat.float()
         patch_embedding = self.patch_feat_proj(patch_feat)
         extra_out['patch_embedding'] = patch_embedding
         patch_embedding_contrast = self.patch_feat_proj_contrast(patch_feat)
@@ -165,9 +208,10 @@ class CLIPCount(nn.Module):
         # apply Transformer blocks (cross-attention)
         if self.use_mixed_fim: 
             xs = []
-            for blk in self.fim_blocks:
+            for index, blk in enumerate(self.fim_blocks, start=1):
                 x = blk(x, y_)
-                xs.append(self.seq_2_2d(x))
+                if index == self.fim_depths[0] or index == len(self.fim_blocks):
+                    xs.append(self.seq_2_2d(x))
         elif self.use_fim:
             for blk in self.fim_blocks:
                 x = blk(x, y_)
@@ -185,17 +229,24 @@ class CLIPCount(nn.Module):
 
         return pred_density, extra_out
 
-    def forward(self, imgs, text, return_extra:bool = False, coop_require_grad:bool = False):
+    def forward(self, imgs, text, return_extra=False, coop_require_grad=False, contrast_only=False):
 
-        text_token = clip.tokenize(text).to(imgs.device)
-
-        if coop_require_grad:
-            text_embedding = self.text_encoder(text_token).float()
+        if self.siglip2 is not None:
+            text_embedding = self.text_feat_proj(self.siglip2.encode_text(text, imgs.device))
         else:
-            with torch.no_grad():
+            import clip
+
+            text_token = clip.tokenize(text).to(imgs.device)
+            if coop_require_grad:
                 text_embedding = self.text_encoder(text_token).float()
+            else:
+                with torch.no_grad():
+                    text_embedding = self.text_encoder(text_token).float()
 
         cls_token, img_feat_patches = self.forward_visual_encoder(imgs, text_embedding)
+        if contrast_only:
+            patches = img_feat_patches if self.siglip2 is not None else img_feat_patches[:, 1:]
+            return self.patch_feat_proj_contrast(patches.float()), text_embedding
         pred_density, extra_out = self.forward_decoder(img_feat_patches, text_embedding, cls_token)  # [N, 384, 384]
         
         if return_extra:
@@ -408,46 +459,63 @@ class DensityDecoder(nn.Module):
                 nn.GroupNorm(8, 256),
                 nn.GELU()
             )
+        self.configure_variant("original")
+
+    def configure_variant(self, variant):
+        if variant not in {"original", "spatial", "gain", "mass"}:
+            raise ValueError(f"Unknown density head: {variant}")
+        if variant == getattr(self, "variant", None):
+            return
+        self.variant = variant
+        self.logit_residual = None
+        self.window_gain = None
+        final = self.final_conv[0]
+        module = None
+        if variant == "spatial":
+            self.logit_residual = module = nn.Conv2d(final.in_channels, 1, 3, padding=1)
+        elif variant in {"gain", "mass"}:
+            self.window_gain = module = nn.Linear(final.in_channels if variant == "gain" else 1, 1)
+        if module is not None:
+            module.to(final.weight)
+            nn.init.zeros_(module.weight)
+            nn.init.zeros_(module.bias)
+
+    def _density(self, x, output_size):
+        upsampled = F.interpolate(x, size=output_size, mode="bilinear", align_corners=False)
+        logits = self.final_conv(upsampled)
+        if self.logit_residual is not None:
+            residual = self.logit_residual(x)
+            logits = logits + F.interpolate(
+                residual, size=output_size, mode="bilinear", align_corners=False,
+            )
+        density = logits.sigmoid()
+        if self.window_gain is not None:
+            if self.variant == "mass":
+                # Fit a bounded count-dependent calibration from the density itself.
+                window_count = density.float().sum(dim=(-2, -1)) / SCALE_FACTOR
+                pooled = torch.log1p(window_count / 20.0)
+            else:
+                pooled = x.mean(dim=(-2, -1))
+            log_gain = self.window_gain(pooled).tanh() * math.log(3.0)
+            density = density * log_gain.exp().unsqueeze(-1).unsqueeze(-1)
+        return density.squeeze(1)
 
     def forward(self, x):
-
-        for i in range(self.n_levels):
-
-            x = self.convs[i](x)
-            # x = self.up_convs[i](x)
-            if i < self.n_levels-1:
-                x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
-            else:
-                x = F.interpolate(x, size = self.target_hw, mode = 'bilinear', align_corners = False)
-        x = self.final_conv(x)
-        
-        x = F.sigmoid(x)
-        x = einops.rearrange(x, 'n 1 h w -> n h w')
-        return x
+        for index, conv in enumerate(self.convs):
+            x = conv(x)
+            if index < self.n_levels - 1:
+                x = F.interpolate(x, scale_factor=2, mode="bilinear", align_corners=False)
+        return self._density(x, self.target_hw)
 
     def forward_hierarchical(self, xs):
-        """
-        xs: [14,14,512], [28,28,512]
-        """
-        x0, x1= xs[0], xs[1]
-        x = x0
-        for i in range(self.n_levels):
-            if i == 1:
-                x = x + self.pyradim_conv(x1)
-
-            x = self.convs[i](x)
-            if i < self.n_levels-1:
-                x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
-            else:
-                x = F.interpolate(x, size = (384, 384), mode = 'bilinear', align_corners = False)
-        x = self.final_conv(x)
-        
-        x = F.sigmoid(x)
-        x = einops.rearrange(x, 'n 1 h w -> n h w')
-        return x
-
-
-
+        x, fine = xs[0], xs[1]
+        for index, conv in enumerate(self.convs):
+            if index == 1:
+                x = x + self.pyradim_conv(fine)
+            x = conv(x)
+            if index < self.n_levels - 1:
+                x = F.interpolate(x, scale_factor=2, mode="bilinear", align_corners=False)
+        return self._density(x, (384, 384))
 
 
 if __name__ == "__main__":
