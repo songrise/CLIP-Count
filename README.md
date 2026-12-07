@@ -1,5 +1,5 @@
 # CLIP-Count: Towards Text-Guided Zero-Shot Object Counting
-## [Paper (ArXiv)](https://arxiv.org/abs/2305.07304) | [Video](https://youtu.be/GzFc5j2Uufw)
+## [Paper (ACM MM)](https://doi.org/10.1145/3581783.3611789) | [arXiv](https://arxiv.org/abs/2305.07304) | [Video](https://youtu.be/GzFc5j2Uufw)
 
 
 [![Model weights on Hugging Face](https://img.shields.io/badge/Hugging%20Face-Model%20weights-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/spaces/Ruixiang/CLIP-Count)
@@ -11,51 +11,17 @@ Official Implementation for ACM Multimedia 2023 paper CLIP-Count: Towards Text-G
 
 **TL;DR: We count anything with text descriptions.**
 
-## SigLIP 2 B/16-224 variant
-
-CLIP-Count with SigLIP 2 B/16-224 takes an image and a category name and returns a count and a density map. It uses frozen SigLIP 2 image and text encoders with CLIP-Count’s counting head.
-
-### Quick start
-
-Set up the [current environment](#current-environment), then save the [SigLIP 2 checkpoint](https://huggingface.co/spaces/Ruixiang/CLIP-Count/resolve/main/ckpt/clipcount-siglip2-b16-224.safetensors?download=true) in `ckpt/`. The download requires access to the Hugging Face Space.
-
-```bash
-python count.py --backbone siglip2 --checkpoint ckpt/clipcount-siglip2-b16-224.safetensors \
-  --image image.jpg --prompt "apples" --output density.npy
-```
-
-The command prints the count and saves the density map. The first run downloads the encoder and tokenizer. No dataset is needed. For the browser demo, run `python app.py` and select **SigLIP 2 B/16-224**.
-
-### Checkpoint comparison
-
-| Split | Original CLIP MAE / RMSE | SigLIP 2 MAE / RMSE |
-| --- | ---: | ---: |
-| FSC-147 validation | 18.94 / 66.10 | 18.75 / 58.24 |
-| FSC-147 test | 17.45 / 104.88 | 15.76 / 90.43 |
-| ShanghaiTech B test | 47.92 / 80.48 | 39.11 / 58.27 |
-
-With FSC-147, ShanghaiTech Part B, and both checkpoints in place, run the same evaluation for both backbones.
-
-```bash
-python evaluate.py --fsc-root data/FSC --shanghaitech-root data/ShanghaiTech \
-  --clip-checkpoint ckpt/clipcount_pretrained.ckpt \
-  --siglip2-checkpoint ckpt/clipcount-siglip2-b16-224.safetensors \
-  --output out/clipcount-comparison.json
-```
-
-Use `python train_siglip2.py --help` for training options. See the checkpoint details, benchmark protocol, and limitations in the [model card](MODEL_CARD.md).
-
 ## Updates
 
 - **Dec 7, 2026** Added SigLIP 2 B/16-224, a Gradio backbone picker, and checkpoint downloads for both backbones. [Hugging Face weights](https://huggingface.co/spaces/Ruixiang/CLIP-Count)
-- **Aug 12, 2023** Released the original CLIP-Count code and pretrained checkpoint.
+- **Aug 12, 2023** Released the CLIP-Count code and the CLIP ViT-B/16 checkpoint.
 - **Jul 26, 2023** CLIP-Count was accepted at ACM Multimedia 2023.
 
 ## Preparation
 
-### Current environment
+### Environment for both backbones
 
-Use this setup for the Gradio app, command-line inference, checkpoint comparison, and SigLIP 2 training.
+Use this setup for the Gradio app, inference, and evaluation with either backbone. It also supports SigLIP 2 training.
 
 ```bash
 conda create -n clipcount-siglip2 python=3.12 -y
@@ -68,9 +34,9 @@ Install a matching PyTorch and torchvision pair for your device using PyTorch 2.
 python -m pip install -r requirements-siglip2.txt
 ```
 
-### Original CLIP environment
+### Environment for CLIP training with `run.py`
 
-Use the original environment for upstream training and evaluation with `run.py`.
+Use this setup for CLIP training and evaluation with `run.py`.
 
 ```bash
 conda create -n clipcount python=3.8 -y;
@@ -108,58 +74,104 @@ data
 ```
 
 ## Run the Code
-📘 **Train**. you can train the model using the following command. For first time you run the code, the forzen CLIP weight would be downloaded. 
-```
-CUDA_VISIBLE_DEVICES=0 python run.py --mode train --exp_name exp --batch_size 32
-```
-Notice that the MAE logged during training is lower than the testing time, this is because training image is cropped from the whole image, while testing time sliding windows algorithm is applied.
 
----
-🧰 **Evaluation**. Test the performance of trained ckpt with following command. You can change the `--dataset_type` parameter to test on different datasets.
-```
-CUDA_VISIBLE_DEVICES=0 python run.py --mode test --exp_name exp --batch_size 32 --dataset_type FSC --ckpt path/to/model.ckpt
-```
+CLIP-Count supports **CLIP ViT-B/16** and **SigLIP 2 B/16-224**. Both take an image and a category name and return a count and a density map.
 
-We provide a [pre-trained ckpt](https://drive.google.com/file/d/17Dj0tjd29lPGOGYEF5IrE8aPClXUjTrR/view?usp=drive_link) of our full model, which has similar quantitative result as presented in the paper. 
-| FSC val MAE | FSC val RMSE | FSC test MAE |  FSC test RMSE | CARPK MAE | CARPK RMSE |
-|-------------|--------------|--------------|----------------|-----------|------------|
-| 18.93       | 66.10        | 17.45        | 104.88         | 11.70     | 13.94      |
+### Checkpoints
 
-| Part-A MAE | Part-A RMSE | Part-B MAE | Part-B RMSE |
-|------------|-------------|------------|-------------|
-| 197.47     | 319.75      | 47.92      | 80.48       |
-
----
-
-## Interactive web app
-
-Set up the [current environment](#current-environment), then place the checkpoints at these paths.
+Set up the [environment for both backbones](#environment-for-both-backbones) and save the checkpoint you want to use under `ckpt/`.
 
 | Backbone | Default checkpoint path | Weights |
 | --- | --- | --- |
-| CLIP ViT-B/16 | `ckpt/clipcount_pretrained.ckpt` | [Original CLIP-Count checkpoint](https://drive.google.com/file/d/17Dj0tjd29lPGOGYEF5IrE8aPClXUjTrR/view) |
-| SigLIP 2 B/16-224 | `ckpt/clipcount-siglip2-b16-224.safetensors` | [Selected checkpoint and SHA-256](MODEL_CARD.md#selected-checkpoint) |
+| CLIP ViT-B/16 | `ckpt/clipcount_pretrained.ckpt` | [CLIP checkpoint](https://huggingface.co/spaces/Ruixiang/CLIP-Count/resolve/main/ckpt/clipcount_pretrained.ckpt?download=true) |
+| SigLIP 2 B/16-224 | `ckpt/clipcount-siglip2-b16-224.safetensors` | [SigLIP 2 checkpoint](https://huggingface.co/spaces/Ruixiang/CLIP-Count/resolve/main/ckpt/clipcount-siglip2-b16-224.safetensors?download=true) |
 
-Both checkpoints are available to authorized users in the [CLIP-Count download Space](https://huggingface.co/spaces/Ruixiang/CLIP-Count).
+The Hugging Face downloads require access to the Space. The CLIP checkpoint is also available on [Google Drive](https://drive.google.com/file/d/17Dj0tjd29lPGOGYEF5IrE8aPClXUjTrR/view).
+
+### Interactive web app
+
+💻 **Interactive Web App**. Start the app, open the local URL, upload an image, and enter what you want to count. Select either backbone to see the count and density overlay.
 
 ```bash
 python app.py
 ```
 
-Open the local URL printed in the terminal. Upload an image, enter a category, and choose a backbone to get an estimated count and a density overlay. Each option works independently once its checkpoint is present. The first run for each backbone may download its encoder. Use `--device cpu` to force CPU inference, or `--clip-checkpoint` and `--siglip2-checkpoint` to use other checkpoint paths.
+Use `--device cpu` for CPU inference. Use `--clip-checkpoint` and `--siglip2-checkpoint` to point the app to other checkpoint paths.
+
+### Command-line inference
+
+Use the same command for either backbone by changing the checkpoint and `--backbone`.
+
+```bash
+python count.py --backbone clip --checkpoint ckpt/clipcount_pretrained.ckpt \
+  --image image.jpg --prompt "apples" --output density-clip.npy
+
+python count.py --backbone siglip2 --checkpoint ckpt/clipcount-siglip2-b16-224.safetensors \
+  --image image.jpg --prompt "apples" --output density-siglip2.npy
+```
+
+The first run may download the backbone weights. Inference only needs your image, prompt, and checkpoint.
+
+### Training
+
+📘 **CLIP ViT-B/16**. Train with `run.py` in the [CLIP training environment](#environment-for-clip-training-with-runpy).
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python run.py --mode train --exp_name exp --batch_size 32
+```
+
+📘 **SigLIP 2 B/16-224**. Train with `train_siglip2.py` in the [environment for both backbones](#environment-for-both-backbones). Run `python train_siglip2.py --help` for the training options.
+
+```bash
+python train_siglip2.py --fsc-root data/FSC --output-dir out/siglip2
+```
+
+### Evaluation
+
+🧰 **Evaluation**. Use the same script to compare both checkpoints on FSC-147 and ShanghaiTech Part B.
+
+```bash
+python evaluate.py --fsc-root data/FSC --shanghaitech-root data/ShanghaiTech \
+  --clip-checkpoint ckpt/clipcount_pretrained.ckpt \
+  --siglip2-checkpoint ckpt/clipcount-siglip2-b16-224.safetensors \
+  --output out/clipcount-comparison.json
+```
+
+| Split | CLIP ViT-B/16 MAE / RMSE | SigLIP 2 B/16-224 MAE / RMSE |
+| --- | ---: | ---: |
+| FSC-147 validation | 18.94 / 66.10 | 18.75 / 58.24 |
+| FSC-147 test | 17.45 / 104.88 | 15.76 / 90.43 |
+| ShanghaiTech B test | 47.92 / 80.48 | 39.11 / 58.27 |
+
+See the SigLIP 2 configuration, checkpoint checksum, and benchmark details in the [model card](MODEL_CARD.md).
+
+For CLIP evaluation with `run.py`, change `--dataset_type` to select a dataset.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python run.py --mode test --exp_name exp --batch_size 32 --dataset_type FSC --ckpt ckpt/clipcount_pretrained.ckpt
+```
+
+| Additional CLIP benchmark | MAE | RMSE |
+| --- | ---: | ---: |
+| CARPK | 11.70 | 13.94 |
+| ShanghaiTech A | 197.47 | 319.75 |
 
 ## Gallery
 ![more](asset/qual.png)
 ## Citation
-Consider cite us if you find our paper is useful in your research :).
-```
-@article{jiang2023clip,
-  title={CLIP-Count: Towards Text-Guided Zero-Shot Object Counting},
-  author={Jiang, Ruixiang and Liu, Lingbo and Chen, Changwen},
-  journal={arXiv preprint arXiv:2305.07304},
-  year={2023}
-}
 
+Please cite our ACM Multimedia paper if you find this project useful.
+
+```bibtex
+@inproceedings{jiang2023clip,
+  title = {{CLIP-Count}: Towards Text-Guided Zero-Shot Object Counting},
+  author = {Jiang, Ruixiang and Liu, Lingbo and Chen, Changwen},
+  booktitle = {Proceedings of the 31st ACM International Conference on Multimedia},
+  year = {2023},
+  pages = {4535--4545},
+  publisher = {Association for Computing Machinery},
+  doi = {10.1145/3581783.3611789}
+}
 ```
 
 ## Acknowledgement
