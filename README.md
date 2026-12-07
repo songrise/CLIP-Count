@@ -11,6 +11,7 @@ Official Implementation for ACM Multimedia 2023 paper CLIP-Count: Towards Text-G
 
 **Update**
 
+🔥🔥🔥 [Dec 7, 2026] The SigLIP 2 B/16-224 variant is available on the [siglip branch](https://github.com/songrise/CLIP-Count/tree/siglip), with setup instructions, checkpoints, and benchmark results.
 
 🔥🔥🔥 [Jul 26] Our paper is accepted by ACM Multimedia 2023.  
 
