@@ -1,7 +1,8 @@
 # CLIP-Count: Towards Text-Guided Zero-Shot Object Counting
-## [Paper (ACM MM)](https://doi.org/10.1145/3581783.3611789) | [arXiv](https://arxiv.org/abs/2305.07304) | [Video](https://youtu.be/GzFc5j2Uufw)
 
-
+[![ACM Multimedia paper](https://img.shields.io/badge/Paper-ACM%20MM%202023-005A9C)](https://doi.org/10.1145/3581783.3611789)
+[![arXiv preprint](https://img.shields.io/badge/arXiv-2305.07304-B31B1B?logo=arxiv&logoColor=white)](https://arxiv.org/abs/2305.07304)
+[![Video on YouTube](https://img.shields.io/badge/Video-YouTube-FF0000?logo=youtube&logoColor=white)](https://youtu.be/GzFc5j2Uufw)
 [![Model weights on Hugging Face](https://img.shields.io/badge/Hugging%20Face-Model%20weights-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/spaces/Ruixiang/CLIP-Count)
 
 ![teaser](asset/teaser_CLIP_Count.png)
@@ -142,6 +143,10 @@ python evaluate.py --fsc-root data/FSC --shanghaitech-root data/ShanghaiTech \
 | FSC-147 validation | 18.94 / 66.10 | 18.75 / 58.24 |
 | FSC-147 test | 17.45 / 104.88 | 15.76 / 90.43 |
 | ShanghaiTech B test | 47.92 / 80.48 | 39.11 / 58.27 |
+| CARPK | 11.70 / 13.94 | -- |
+| ShanghaiTech A | 197.47 / 319.75 | -- |
+
+SigLIP 2 improves dense-crowd counting on ShanghaiTech B, bringing test MAE from 47.92 to 39.11.
 
 See the SigLIP 2 configuration, checkpoint checksum, and benchmark details in the [model card](MODEL_CARD.md).
 
@@ -150,11 +155,6 @@ For CLIP evaluation with `run.py`, change `--dataset_type` to select a dataset.
 ```bash
 CUDA_VISIBLE_DEVICES=0 python run.py --mode test --exp_name exp --batch_size 32 --dataset_type FSC --ckpt ckpt/clipcount_pretrained.ckpt
 ```
-
-| Additional CLIP benchmark | MAE | RMSE |
-| --- | ---: | ---: |
-| CARPK | 11.70 | 13.94 |
-| ShanghaiTech A | 197.47 | 319.75 |
 
 ## Gallery
 ![more](asset/qual.png)
