@@ -1,5 +1,6 @@
 # Install a matching PyTorch (>=2.6) and torchvision pair first.
 einops==0.8.1
+gradio==5.47.2
 huggingface-hub==0.34.4
 imgaug==0.4.0
 numpy==1.26.4
@@ -10,5 +11,5 @@ scipy==1.15.3
 tokenizers==0.21.4
 tqdm==4.67.1
 transformers==4.52.4
-# Required only for evaluating the original CLIP-based checkpoint.
+# Required for the original CLIP checkpoint in the demo and evaluator.
 clip @ git+https://github.com/openai/CLIP.git@a1d071733d7111c9c014f024669f959182114e33

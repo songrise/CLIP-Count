@@ -77,22 +77,22 @@ We provide a [pre-trained ckpt](https://drive.google.com/file/d/17Dj0tjd29lPGOGY
 
 ---
 
-💻 **Interactive Web App**. We provide a user-friendly interface to let you interact with CLIP-Count. You can start a web app using following command:
+## Interactive web app
 
-```
-CUDA_VISIBLE_DEVICES=0 python run.py --mode app --exp_name exp --batch_size 32 --ckpt path/to/model.ckpt
+The Gradio app runs in the Python 3.12 environment described under [SigLIP 2 setup](#siglip-2-b16-224-variant). Install `requirements-siglip2.txt` and a matching PyTorch and torchvision pair, then place the checkpoints at these paths.
+
+| Backbone | Default checkpoint path | Weights |
+| --- | --- | --- |
+| CLIP ViT-B/16 | `ckpt/clipcount_pretrained.ckpt` | [Original CLIP-Count checkpoint](https://drive.google.com/file/d/17Dj0tjd29lPGOGYEF5IrE8aPClXUjTrR/view) |
+| SigLIP 2 B/16-224 | `ckpt/clipcount-siglip2-b16-224.safetensors` | [Selected checkpoint and SHA-256](MODEL_CARD.md#selected-checkpoint) |
+
+Both checkpoints are available to authorized users in the [CLIP-Count download Space](https://huggingface.co/spaces/Ruixiang/CLIP-Count).
+
+```bash
+python app.py
 ```
 
-You can follow the instructions on the terminal to visit the interface,
-```
-$ Running on local URL:  http://127.0.0.1:xxxx
-$ Running on public URL: https://xxxxxxxx-xxxx-xxxx.gradio.live
-
-$ This share link expires in 72 hours. For free permanent hosting and GPU upgrades (NEW!), check out Spaces: https://huggingface.co/spaces
-```
-The interface would look like this. You can upload images and input prompts to test the model.
-
-![app](asset/web_app.png)
+Open the local URL printed in the terminal. Upload an image, enter a category, and choose a backbone to get an estimated count and a density overlay. Each option works independently once its checkpoint is present. The first run for each backbone may download its encoder. Use `--device cpu` to force CPU inference, or `--clip-checkpoint` and `--siglip2-checkpoint` to use other checkpoint paths.
 
 ## Gallery
 ![more](asset/qual.png)
@@ -143,6 +143,14 @@ python train_siglip2.py --fsc-root data/FSC --output-dir out/siglip2 \
 ```
 
 ### Compare SigLIP 2 with the upstream checkpoint
+
+| Split | Images | Original CLIP MAE / RMSE | Selected SigLIP 2 MAE / RMSE |
+| --- | ---: | ---: | ---: |
+| FSC-147 validation | 1,286 | 18.94 / 66.10 | 18.75 / 58.24 |
+| FSC-147 test | 1,190 | 17.45 / 104.88 | 15.76 / 90.43 |
+| ShanghaiTech Part B test | 316 | 47.92 / 80.48 | 39.11 / 58.27 |
+
+Both checkpoints use the same sliding-window evaluation. The selected SigLIP 2 checkpoint used FSC-147 validation and ShanghaiTech Part B development data for selection. [Model card](MODEL_CARD.md#selected-checkpoint)
 
 Download [the official CLIP-Count checkpoint](https://drive.google.com/file/d/17Dj0tjd29lPGOGYEF5IrE8aPClXUjTrR/view) and [ShanghaiTech](https://www.kaggle.com/datasets/tthien/shanghaitech). The ShanghaiTech root should contain `part_B/test_data/{images,ground-truth}`.
 
